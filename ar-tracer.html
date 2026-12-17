@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trace Cam</title>
+<meta name="claude:search" content="A phone tracing tool. Upload a picture and it floats over your live camera so you can copy it onto paper. Drag, pinch, rotate, fade and lock the image. Similar to an AR drawing or light-box app.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#14161a;--panel:#1d2026;--ink:#eef0f3;--mute:#8b93a1;--acc:#ffd23f;--line:#30343c;color-scheme:dark}
+:root[data-theme="light"]{--bg:#14161a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;overscroll-behavior:none}
+#stage{position:fixed;inset:0;overflow:hidden;touch-action:none;background:#000}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#img{position:absolute;left:50%;top:50%;max-width:80vw;max-height:70vh;transform-origin:center;user-select:none;-webkit-user-drag:none;pointer-events:none;display:none}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:var(--bg);z-index:5}
+#start h1{margin:0;font-size:2rem;letter-spacing:-.02em}
+#start p{margin:0;max-width:30ch;color:var(--mute);line-height:1.5}
+button,label.btn{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 16px;cursor:pointer}
+button.main,label.main{background:var(--acc);color:#1a1500;border-color:var(--acc);font-weight:600}
+button:focus-visible,label.btn:focus-within{outline:2px solid var(--acc);outline-offset:2px}
+#msg{color:#ff8a7a;min-height:1.2em;font-size:.9rem;max-width:32ch}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));background:rgba(20,22,26,.88);backdrop-filter:blur(8px);display:none;flex-direction:column;gap:10px;z-index:4}
+#bar.on{display:flex}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row label.s{display:flex;align-items:center;gap:8px;flex:1;min-width:150px;font-size:.85rem;color:var(--mute)}
+input[type=range]{flex:1;accent-color:var(--acc)}
+.sm{padding:8px 12px;font-size:.88rem}
+button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+#show{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top,0px));z-index:4;display:none}
+input[type=file]{display:none}
+</style>
+</head>
+<body>
+<div id="stage"><video id="cam" playsinline muted autoplay></video><img id="img" alt="Reference image"></div>
+<button id="show" class="sm">Show controls</button>
+
+<div id="start">
+  <h1>Trace Cam</h1>
+  <p>Pick a picture, point your camera at your paper, and trace what you see.</p>
+  <button id="go" class="main">1. Start camera</button>
+  <label class="btn" id="pickLbl">2. Choose a picture<input id="file" type="file" accept="image/*"></label>
+  <div id="msg" role="alert"></div>
+</div>
+
+<div id="bar">
+  <div class="row">
+    <label class="s">Fade <input id="op" type="range" min="5" max="100" value="55"></label>
+    <label class="s">Size <input id="sc" type="range" min="10" max="400" value="100"></label>
+  </div>
+  <div class="row">
+    <label class="btn sm">New picture<input id="file2" type="file" accept="image/*"></label>
+    <button id="rot" class="sm">Rotate 90°</button>
+    <button id="flip" class="sm" aria-pressed="false">Flip</button>
+    <button id="bw" class="sm" aria-pressed="false">Black &amp; white</button>
+    <button id="lock" class="sm" aria-pressed="false">Lock</button>
+    <button id="hide" class="sm">Hide controls</button>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const cam=$('cam'),img=$('img'),stage=$('stage'),msg=$('msg');
+let S={x:0,y:0,s:1,r:0,flip:1,locked:false,bw:false};
+function apply(){
+  img.style.transform=`translate(-50%,-50%) translate(${S.x}px,${S.y}px) rotate(${S.r}deg) scale(${S.s*S.flip},${S.s})`;
+  img.style.filter=S.bw?'grayscale(1) contrast(1.8)':'none';
+  $('sc').value=Math.round(S.s*100);
+}
+function load(f){
+  if(!f)return;
+  const u=URL.createObjectURL(f);
+  img.onload=()=>{img.style.display='block';S={...S,x:0,y:0,s:1,r:0,flip:1};$('flip').setAttribute('aria-pressed','false');apply();};
+  img.src=u;
+}
+async function startCam(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){msg.textContent='This page has no camera access. Open it from an https link in Safari or Chrome, not inside another app or as a saved file.';return false;}
+  if(cam.srcObject)return true;
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+    cam.srcObject=st;await cam.play();
+    try{await navigator.wakeLock.request('screen')}catch(e){}
+    return true;
+  }catch(e){
+    msg.textContent=(e&&e.name==='NotAllowedError')
+      ?'Camera is blocked. On iPhone: tap the aA icon in Safari, then Website Settings, then Camera, then Allow. Then tap Start camera again.'
+      :'Could not start the camera ('+(e&&e.name||'error')+'). Close other apps using the camera and try again.';
+    return false;
+  }
+}
+async function pick(e){
+  const f=e.target.files[0];if(!f)return;
+  if(!cam.srcObject&&!(await startCam()))return;
+  load(f);
+  $('start').style.display='none';$('bar').classList.add('on');
+}
+$('go').onclick=async()=>{
+  if(await startCam()){msg.textContent='';$('go').style.display='none';$('pickLbl').classList.add('main');}
+};
+$('file').onchange=pick;
+$('file2').onchange=e=>load(e.target.files[0]);
+$('op').oninput=e=>img.style.opacity=e.target.value/100;
+img.style.opacity=.55;
+$('sc').oninput=e=>{S.s=e.target.value/100;apply()};
+$('rot').onclick=()=>{S.r=(S.r+90)%360;apply()};
+$('flip').onclick=e=>{S.flip*=-1;e.target.setAttribute('aria-pressed',S.flip<0);apply()};
+$('bw').onclick=e=>{S.bw=!S.bw;e.target.setAttribute('aria-pressed',S.bw);apply()};
+$('lock').onclick=e=>{S.locked=!S.locked;e.target.setAttribute('aria-pressed',S.locked);e.target.textContent=S.locked?'Unlock':'Lock'};
+$('hide').onclick=()=>{$('bar').classList.remove('on');$('show').style.display='block'};
+$('show').onclick=()=>{$('bar').classList.add('on');$('show').style.display='none'};
+
+// gestures: drag, pinch to scale, twist to rotate
+const P=new Map();let last=null;
+function pair(){const a=[...P.values()];return{d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),g:Math.atan2(a[1].y-a[0].y,a[1].x-a[0].x)*180/Math.PI}}
+stage.addEventListener('pointerdown',e=>{stage.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.clientX,y:e.clientY});if(P.size==2)last=pair()});
+stage.addEventListener('pointermove',e=>{
+  if(!P.has(e.pointerId)||S.locked)return;
+  const p=P.get(e.pointerId);
+  if(P.size==1){S.x+=e.clientX-p.x;S.y+=e.clientY-p.y}
+  p.x=e.clientX;p.y=e.clientY;
+  if(P.size==2){const c=pair();if(last){S.s=Math.min(4,Math.max(.1,S.s*c.d/last.d));S.r+=(c.g-last.g)*S.flip}last=c}
+  apply();
+});
+const up=e=>{P.delete(e.pointerId);last=null};
+stage.addEventListener('pointerup',up);stage.addEventListener('pointercancel',up);
+stage.addEventListener('wheel',e=>{if(S.locked)return;e.preventDefault();S.s=Math.min(4,Math.max(.1,S.s*(e.deltaY<0?1.05:.95)));apply()},{passive:false});
+</script>
+</body>
+</html>
